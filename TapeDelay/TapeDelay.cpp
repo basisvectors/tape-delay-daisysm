@@ -177,6 +177,51 @@ float MapLog(float input, float min_freq, float max_freq) {
     return min_freq * powf(max_freq / min_freq, input);
 }
 
+// Clock Divider Mapping: Maps knob position to divisor (0.0-1.0)
+// Covers 1/32 to 4 bars with dotted notes
+float GetClockDivisor(float knob_position) {
+    // Array of divisors: fraction of beat where < 1 means shorter, > 1 means longer
+    static const float divisors[] = {
+        1.0f / 32.0f,        // 0: 1/32
+        1.0f / 24.0f,        // 1: 1/32 triplet
+        1.0f / 16.0f,        // 2: 1/16
+        3.0f / 32.0f,        // 3: 1/16 dotted
+        1.0f / 12.0f,        // 4: 1/8 triplet
+        1.0f / 8.0f,         // 5: 1/8
+        3.0f / 16.0f,        // 6: 1/8 dotted
+        1.0f / 6.0f,         // 7: 1/4 triplet
+        1.0f / 4.0f,         // 8: 1/4
+        3.0f / 8.0f,         // 9: 1/4 dotted
+        1.0f / 3.0f,         // 10: 1/2 triplet
+        1.0f / 2.0f,         // 11: 1/2
+        3.0f / 4.0f,         // 12: 1/2 dotted
+        1.0f,                // 13: 1 bar
+        1.5f,                // 14: 1 bar dotted
+        2.0f,                // 15: 2 bars
+        3.0f,                // 16: 2 bars dotted
+        4.0f                 // 17: 4 bars
+    };
+    
+    static const int num_divisors = sizeof(divisors) / sizeof(divisors[0]);
+    
+    // Map knob position (0.0-1.0) to index in divisors array
+    knob_position = fclamp(knob_position, 0.0f, 1.0f);
+    float index = knob_position * (num_divisors - 1);
+    int idx = (int)index;
+    float frac = index - idx;
+
+    // Linear interpolation between divisors
+    if (idx >= num_divisors - 1) {
+        return divisors[num_divisors - 1];
+    }
+    
+    float div1 = divisors[idx];
+    float div2 = divisors[idx + 1];
+    
+    // Interpolate logarithmically to maintain musical spacing
+    return div1 * powf(div2 / div1, frac);
+}
+
 // --------------------------------------------------------------------------
 // CONTROL PROCESSING
 // --------------------------------------------------------------------------
@@ -236,7 +281,10 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
     float raw_time = fclamp(patch.GetAdcValue(ADC_9) + patch.GetAdcValue(CV_1), 0.0f, 1.0f);
 
     if (is_clocked) {
-        target_delay_samps = (current_delay_ms / 1000.0f) * sample_rate;
+        // When synced to clock, time knob becomes a clock divider (1/32 to 4 bars)
+        float divisor = GetClockDivisor(raw_time);
+        float delay_ms = (current_delay_ms * divisor);
+        target_delay_samps = (delay_ms / 1000.0f) * sample_rate;
     } else {
         float knob_delay_ms = 10.0f + (powf(raw_time, 2.5f) * 1500.0f);
         // FIX 1: Corrected typo from 'knb_delay_ms' to 'knob_delay_ms'
