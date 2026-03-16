@@ -1,0 +1,1 @@
+some of the changes i want to take care of later are to abstract away the interface initialization into a nice block idk what structs are but i basically want some code block in the script that tells this knob and this jack is this thing on the front panel and so that i can edit the functionality of a knob or jack in one place and it updates across the script

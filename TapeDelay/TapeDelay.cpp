@@ -10,7 +10,7 @@
  * 4. Filter   -> ADC 10 (Tone)
  * 5. Flutter  -> ADC 11 (Wow/Flutter Amount)
  * * Inputs:
- * - Gate In 1 -> CLOCK INPUT (Syncs delay time)
+ * - Gate In 1 -> CLOCK INPUT (4 PPQN, syncs delay time)
  * - Audio In  -> L/R
  * * Controls:
  * - Button D1 -> FREEZE/BLUR TOGGLE (Stops input, sets feedback to infinite, now stable)
@@ -180,26 +180,26 @@ float MapLog(float input, float min_freq, float max_freq) {
 // Clock Divider Mapping: Maps knob position to divisor (0.0-1.0)
 // Covers 1/32 to 4 bars with dotted notes
 float GetClockDivisor(float knob_position) {
-    // Array of divisors: fraction of beat where < 1 means shorter, > 1 means longer
+    // Divisors relative to a quarter note (current_delay_ms = quarter note from 4 PPQN)
     static const float divisors[] = {
-        1.0f / 32.0f,        // 0: 1/32
-        1.0f / 24.0f,        // 1: 1/32 triplet
-        1.0f / 16.0f,        // 2: 1/16
-        3.0f / 32.0f,        // 3: 1/16 dotted
-        1.0f / 12.0f,        // 4: 1/8 triplet
-        1.0f / 8.0f,         // 5: 1/8
-        3.0f / 16.0f,        // 6: 1/8 dotted
-        1.0f / 6.0f,         // 7: 1/4 triplet
-        1.0f / 4.0f,         // 8: 1/4
-        3.0f / 8.0f,         // 9: 1/4 dotted
-        1.0f / 3.0f,         // 10: 1/2 triplet
-        1.0f / 2.0f,         // 11: 1/2
-        3.0f / 4.0f,         // 12: 1/2 dotted
-        1.0f,                // 13: 1 bar
-        1.5f,                // 14: 1 bar dotted
-        2.0f,                // 15: 2 bars
-        3.0f,                // 16: 2 bars dotted
-        4.0f                 // 17: 4 bars
+        1.0f / 8.0f,         // 0: 1/32
+        1.0f / 6.0f,         // 1: 1/16 triplet
+        1.0f / 4.0f,         // 2: 1/16
+        3.0f / 8.0f,         // 3: 1/16 dotted
+        1.0f / 3.0f,         // 4: 1/8 triplet
+        1.0f / 2.0f,         // 5: 1/8
+        3.0f / 4.0f,         // 6: 1/8 dotted
+        2.0f / 3.0f,         // 7: 1/4 triplet
+        1.0f,                // 8: 1/4
+        3.0f / 2.0f,         // 9: 1/4 dotted
+        4.0f / 3.0f,         // 10: 1/2 triplet
+        2.0f,                // 11: 1/2
+        3.0f,                // 12: 1/2 dotted
+        4.0f,                // 13: 1 bar
+        6.0f,                // 14: 1 bar dotted
+        8.0f,                // 15: 2 bars
+        12.0f,               // 16: 3 bars
+        16.0f                // 17: 4 bars
     };
     
     static const int num_divisors = sizeof(divisors) / sizeof(divisors[0]);
@@ -257,19 +257,26 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
     ProcessControls(); 
 
     // ----------------------
-    // 1. CLOCK / SYNC LOGIC
+    // 1. CLOCK / SYNC LOGIC (4 PPQN)
     // ----------------------
     uint32_t now = System::GetNow();
+    static uint8_t ppqn_count = 0;
     if(patch.gate_in_1.Trig()) {
         float interval = (float)(now - last_clock_tick);
-        if (interval > 40.0f && interval < 3000.0f) {
-            current_delay_ms = interval;
+        // At 4 PPQN, pulse interval is 1/4 of a quarter note.
+        // Valid range: ~10ms (300 BPM) to ~1500ms (10 BPM)
+        if (interval > 10.0f && interval < 1500.0f) {
+            current_delay_ms = interval * 4.0f; // quarter note duration
             is_clocked = true;
-            led_phase = 0.0f;
         }
         last_clock_tick = now;
+        ppqn_count++;
+        if (ppqn_count >= 4) {
+            ppqn_count = 0;
+            led_phase = 0.0f; // phase-lock LED on quarter note boundary
+        }
     }
-    if (now - last_clock_tick > 3500) {
+    if (now - last_clock_tick > 2000) {
         is_clocked = false;
     }
 
@@ -278,24 +285,26 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
     // ----------------------
     
     float target_delay_samps;
+    float display_delay_ms; // actual delay time for LED/gate phase
     float raw_time = fclamp(patch.GetAdcValue(ADC_9) + patch.GetAdcValue(CV_1), 0.0f, 1.0f);
 
     if (is_clocked) {
         // When synced to clock, time knob becomes a clock divider (1/32 to 4 bars)
         float divisor = GetClockDivisor(raw_time);
-        float delay_ms = (current_delay_ms * divisor);
-        target_delay_samps = (delay_ms / 1000.0f) * sample_rate;
+        display_delay_ms = current_delay_ms * divisor;
+        target_delay_samps = (display_delay_ms / 1000.0f) * sample_rate;
     } else {
         float knob_delay_ms = 10.0f + (powf(raw_time, 2.5f) * 1500.0f);
-        // FIX 1: Corrected typo from 'knb_delay_ms' to 'knob_delay_ms'
         target_delay_samps = (knob_delay_ms / 1000.0f) * sample_rate;
+        display_delay_ms = knob_delay_ms;
         current_delay_ms = knob_delay_ms;
     }
 
     float fb_val = fclamp((patch.GetAdcValue(CV_7) + patch.GetAdcValue(CV_2)) * 1.1f, 0.0f, 1.2f);
     float tone_freq = MapLog(patch.GetAdcValue(ADC_10) + patch.GetAdcValue(CV_4), 400.0f, 18000.0f);
     float flutter_depth = fclamp(patch.GetAdcValue(ADC_11) + patch.GetAdcValue(CV_5), 0.0f, 1.0f) * 60.0f;
-    float dry_wet = fclamp(patch.GetAdcValue(CV_8) + patch.GetAdcValue(CV_3), 0.0f, 1.0f);
+    float raw_mix = fclamp(patch.GetAdcValue(CV_8) + patch.GetAdcValue(CV_3), 0.0f, 1.0f);
+    float dry_wet = fclamp((raw_mix - 0.02f) * (1.0f / 0.98f), 0.0f, 1.0f); // dead zone at bottom
 
 
     // --- FREEZE OVERRIDE --- 
@@ -311,7 +320,8 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
     // ----------------------
     static float feedL = 0.0f;
     static float feedR = 0.0f;
-    static bool gate_out_state = false; 
+    static uint32_t gate_pulse_counter = 0;
+    const uint32_t GATE_PULSE_WIDTH = static_cast<uint32_t>(sample_rate * 0.01f); // 10ms pulse
 
     for (size_t i = 0; i < size; i++) {
         // Flutter Modulation
@@ -343,23 +353,23 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
         out[1][i] = (in[1][i] * (1.0f - dry_wet)) + (outR * dry_wet);
 
         // 4. LED & GATE PHASE CALCULATION
-        float phase_inc = 1.0f / ( (current_delay_ms/1000.0f) * sample_rate );
+        float phase_inc = 1.0f / ( (display_delay_ms/1000.0f) * sample_rate );
         
         bool phase_wrapped = (led_phase + phase_inc) >= 1.0f;
         
         led_phase += phase_inc;
         if(led_phase >= 1.0f) led_phase -= 1.0f;
 
-        // GATE OUT LOGIC (Trigger pulse generation)
+        // GATE OUT LOGIC (counter-based pulse)
         if (phase_wrapped) {
-            gate_out_state = true;
-        } else if (i > (size / 2)) {
-            gate_out_state = false;
+            gate_pulse_counter = GATE_PULSE_WIDTH;
+        }
+        if (gate_pulse_counter > 0) {
+            gate_pulse_counter--;
         }
     }
-    
-    // FIX 2: Corrected Gate Out 2 write syntax
-    dsy_gpio_write(&patch.gate_out_2, gate_out_state ? 1 : 0);
+
+    dsy_gpio_write(&patch.gate_out_2, gate_pulse_counter > 0 ? 1 : 0);
 }
 
 int main(void) {
